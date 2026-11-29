@@ -240,8 +240,8 @@ local function Layout(parent)
     function L.BlessingClasses()
         L.Header("Blessing by class",
             "The defaults: Kings for anyone with a mana bar who never heals, Wisdom for the classes "
-            .. "that might be your healer, Might for pure melee. Set a class here and every one of them "
-            .. "gets it, whatever we would have picked. One person can still be set below.")
+            .. "that might be your healer, Might for pure melee. Set a class here and that is the one "
+            .. "suggested for every one of them. One person can still be set below.")
         local rowY = L.y
         for i, class in ipairs(BW.BLESSING_CLASS_ORDER) do
             local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
@@ -279,8 +279,8 @@ local function Layout(parent)
     function L.Blessings()
         L.Header("Who gets which blessing",
             "Anyone left on \"Class default\" follows the list above. You are the exception: you get "
-            .. "Might unless you have trained the healer talents, since you are the one meleeing. The "
-            .. "icon's tooltip always says which blessing and why.")
+            .. "Might unless you have trained the healer talents, since you are the one meleeing. On the "
+            .. "row this is a suggestion: hover the suggested blessing to see why.")
         local rows = {}
         for i = 1, 5 do
             local label = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
@@ -451,13 +451,13 @@ function BW:BuildOptions()
 
     if myClass == "PALADIN" then
         L.Check("Show a row of blessing buttons",
-            "One button per blessing you know, on the same row: how many people want it, who is next, "
-            .. "and a click casts it and moves on. The row appears only when someone actually needs a "
-            .. "blessing, and the ones nobody asked for are dimmed, for when you want to pick yourself.",
+            "One button per blessing you know, all aimed at the person named under the row: pick the "
+            .. "one they get, and the next name comes up. The row appears when someone needs a blessing, "
+            .. "or when you target a player outside your group (not in dungeons).",
             function() return db.blessRow end,
             function(v) db.blessRow = v; BW:Refresh() end)
         L.Check("Name the next person under the row",
-            "One line under the blessing row: who you would buff next, and which blessing. It used to "
+            "One line under the blessing row: who every blessing button goes to. It used to "
             .. "be a name under every icon, but the space under a single icon fits about seven "
             .. "characters and no Forever name is that short. Turn it off for a smaller row - every "
             .. "button's tooltip still says who it would go to.",
@@ -466,9 +466,8 @@ function BW:BuildOptions()
         L.BlessingClasses()
         L.Blessings()
         L.Check("Kings to everyone I can",
-            "Off: each class gets what the list above says. On: Blessing of Kings to everyone you "
-            .. "know it for, whatever their class. The icon's tooltip always says which blessing and "
-            .. "why.",
+            "Off: the list above decides. On: Blessing of Kings for everyone you know it for, "
+            .. "whatever their class. On the row this is a suggestion; you still pick.",
             function() return db.blessKings end,
             function(v) db.blessKings = v; BW:Refresh() end)
     end

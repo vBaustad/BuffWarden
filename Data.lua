@@ -67,16 +67,17 @@ BW.BLESSING_SITUATIONAL = {
 }
 BW.BLESSING_NAMES = BLESSINGS
 
--- Which blessing a paladin can pick for someone. Whether they HAVE it is asked of the spellbook, so
--- nothing here needs a level; for reference, the client trains them at Might 4, Wisdom 14 and Kings 20,
--- which is the order the fallbacks lean on.
+-- Which blessing a paladin can pick for someone. Whether WE have it is asked of our spellbook. Another
+-- paladin's can't be read, so `level` is when the client trains it (spelllevels.BaseLevel, build
+-- 71037: 19740 at 4, 19742 at 14, 20217 at 20), and it only decides whether to suggest asking them.
+-- It is also the order the fallbacks lean on.
 -- Forever has only one "spec" per class and it is named after the class, so there is nothing to read
 -- about anyone ELSE's talents: their choice comes from class, role and the player. Our own talents we
 -- can read - see SPEC_ROLES.
 BW.BLESSING_KINDS = {
-    might  = { spell = "Blessing of Might" },
-    wisdom = { spell = "Blessing of Wisdom" },
-    kings  = { spell = "Blessing of Kings" },
+    might  = { spell = "Blessing of Might", level = 4 },
+    wisdom = { spell = "Blessing of Wisdom", level = 14 },
+    kings  = { spell = "Blessing of Kings", level = 20 },
 }
 BW.BLESSING_LABEL = {
     auto = "Class default", might = "Blessing of Might", wisdom = "Blessing of Wisdom",

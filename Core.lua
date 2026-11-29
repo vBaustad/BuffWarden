@@ -752,6 +752,54 @@ local function HasBuff(auras, names, short)
     return false, best
 end
 
+-- Your target, when a blessing's left click may go to it: a friendly player who is alive, is not you,
+-- and is not in your group, out in the world. nil for nobody, for anybody else, and for a target we
+-- cannot read, so then the buttons do what they always did.
+--
+-- Players only. A blessing that quietly went to the innkeeper you just spoke to is the accident the
+-- explicit units were put in to stop.
+--
+-- Not a groupmate and not inside an instance (the owner, 2026-11-29: "burde ikke funke i dungeons osv
+-- eller på party members, da har vi vanlige funksjonalitet"). In a group the row already has a queue
+-- and a name under it, and a second paladin gets his other blessing by the second-choice rule, so a
+-- target there only took the row away from its job. For a day a groupmate took every click.
+local function BlessableTarget()
+    if Clean(IsInInstance()) ~= false then return nil end   -- dungeon, raid, battleground, or unknown
+    if not Clean(UnitExists("target")) then return nil end
+    if not Clean(UnitIsPlayer("target")) or not Clean(UnitCanAssist("player", "target")) then return nil end
+    if Clean(UnitIsDeadOrGhost("target")) ~= false or Clean(UnitIsUnit("target", "player")) ~= false then
+        return nil
+    end
+    local party, raid = UnitInParty("target"), UnitInRaid("target")
+    if issecretvalue and (issecretvalue(party) or issecretvalue(raid)) then return nil end
+    if party or raid then return nil end   -- a groupmate: the ordinary row
+    local name = Clean(GetUnitName("target", true))
+    if not name then return nil end
+    local _, class = UnitClass("target")
+    return { name = name, class = Clean(class) }
+end
+
+-- Would the click's [@target,help,nodead] clause win right now? The same test the game makes when the
+-- macro runs, asked again for the tooltip and the mark because in combat the target can change after
+-- the button was set up.
+local function TargetTakesIt()
+    return Clean(UnitExists("target")) and Clean(UnitCanAssist("player", "target"))
+        and Clean(UnitIsDeadOrGhost("target")) == false
+end
+
+-- The player you have targeted, with their buffs read, or nil. This is what brings the blessing row up
+-- for somebody you pass on the road - the owner's "buffe folk når man løper forbi" - and the buffs are
+-- read so the row can show which blessings they already carry (2026-11-28). Never a groupmate, and never
+-- inside an instance: see BlessableTarget.
+-- Through ReadAuras, so a secret aura makes them `unreadable` and nothing is marked, never "has none".
+local function RowTarget()
+    local t = BlessableTarget()
+    if not t then return nil end
+    t.unit = "target"
+    t.auras, t.unreadable = ReadAuras("target")
+    return t
+end
+
 -- ---------------------------------------------------------------------------
 -- Group scan
 -- ---------------------------------------------------------------------------
@@ -1016,8 +1064,8 @@ end
 
 -- Blessings stack one per paladin, so another paladin's Kings never fills OUR slot on a target. This
 -- asks only about our own blessing: is a blessing we cast on them, or - when the game won't say who cast
--- it - is the very spell we would cast already there? (Only then do we leave it alone; anything else is
--- someone else's blessing and ours is still missing.)
+-- it - is the very spell we would cast already there? (Only then is ours there. Someone else's blessing
+-- of the same kind is KindFromOther's question, below: ours would only replace it.)
 -- Sacrifice, Freedom and Protection take the one-per-paladin slot too, so a target carrying one is
 -- NOT missing our blessing, and we must never offer to overwrite it. See BLESSING_SITUATIONAL in
 -- Data.lua for how that was settled and why their short durations need the exemption below: the
@@ -1027,18 +1075,92 @@ end
 -- Worth remembering how long we failed to find this: the rule is written in plain words in the spell
 -- description the game shows the player, and we spent two rounds looking for it in spellcategories,
 -- spellclassoptions and spelllabel instead. Description text is data too.
+--
+-- Did we cast this blessing on them? The caster, when the game names one. When it doesn't: either it is
+-- the blessing our rules would have picked, or it is the one we know we cast on this person - which is
+-- the same evidence, one step older. Every rule below asks this one, so they cannot disagree.
+local function CastByMe(m, n, a, mySpell)
+    if a.source then return UnitIsUnit(a.source, "player") and true or false end
+    return n == mySpell or myBlessing[m.name] == n
+end
+
 local function HasMyBlessing(m, mySpell)
     if m.unreadable then return true end
     for _, n in ipairs(BW.BLESSING_NAMES) do
         local a = m.auras[n]
         -- A situational blessing counts while it is simply there; only the ones we keep up get the
         -- "running out soon" test, or a Sacrifice would read as expiring from the moment it lands.
-        if a and (BW.BLESSING_SITUATIONAL[n] or not Expiring(a)) then
-            if a.source and UnitIsUnit(a.source, "player") then return true end
-            -- No caster to check. Either it is the blessing our rules would have picked, or it is the
-            -- one we know we cast on this person - which is the same evidence, one step older.
-            if not a.source and (n == mySpell or myBlessing[m.name] == n) then return true end
+        if a and (BW.BLESSING_SITUATIONAL[n] or not Expiring(a)) and CastByMe(m, n, a, mySpell) then
+            return true
         end
+    end
+    return false
+end
+
+-- One slot per paladin, but not one of each KIND per paladin: the same blessing from a second paladin
+-- replaces the first rather than adding to it (Classic's rule; VERIFY.md asks it of Forever). So a
+-- slot only helps with a kind the person does not already carry. The owner's screenshot, 2026-11-23:
+-- two paladins at level 10, each with his own Might up, and each was told he was missing "a Blessing"
+-- from the other - which at that level could only have been a second Might - while his own row
+-- queued Might for the other one, which would only have replaced the other's own.
+--
+-- A Greater Blessing is its kind too. The names this is about:
+local function KindNames(spell) return { spell, "Greater " .. spell } end
+
+-- Someone else's blessing of this very kind on them, with time left: casting ours would only replace
+-- it. Running out is the exception, because then renewing it is the job.
+local function KindFromOther(m, spell)
+    for _, n in ipairs(KindNames(spell)) do
+        local a = m.auras[n]
+        if a and not Expiring(a) and not CastByMe(m, n, a, spell) then return true end
+    end
+    return false
+end
+
+-- The kinds this person carries already, from anyone. Ours counts even while it runs out, since our
+-- own row is already asking us to renew it; someone else's that is running out does not, because
+-- renewing it is exactly what we would ask them for.
+local function KindsCarried(m, mySpell)
+    local carried = {}
+    for kind, info in pairs(BW.BLESSING_KINDS) do
+        for _, n in ipairs(KindNames(info.spell)) do
+            local a = m.auras[n]
+            if a and (not Expiring(a) or CastByMe(m, n, a, mySpell)) then carried[kind] = true end
+        end
+    end
+    return carried
+end
+
+-- The blessing to give this person from US, now that another paladin may be blessing them too. Two
+-- paladins means two different blessings (the owner, 2026-11-29: "to paladins betyr to forskjellige
+-- blessings"), so when the kind our rules pick is already on them from someone else, ours would only
+-- replace it - and the person used to be left out altogether. Now they get the next kind that does them
+-- good: Kings for anyone, Wisdom only for a class with a mana bar, Might only for one that swings (never
+-- a hunter: Might is melee attack power, see BLESSING_BY_CLASS). Nothing left to give: the first answer
+-- stands, and the caller's KindFromOther keeps them out as before.
+local SECOND_CHOICE = { "kings", "wisdom", "might" }
+local function BlessingForUs(m)
+    local spell, why = BlessingFor(m)
+    if not spell or m.unreadable or not KindFromOther(m, spell) then return spell, why end
+    local carried = KindsCarried(m, spell)
+    for _, kind in ipairs(SECOND_CHOICE) do
+        local s = KindSpell(kind)
+        local fits = kind == "kings" or (kind == "wisdom" and BW.MANA_CLASSES[m.class])
+            or (kind == "might" and BW.MELEE_CLASSES[m.class])
+        if s and s ~= spell and fits and not carried[kind] then
+            return s, ("%s is on them from another paladin, so %s"):format(
+                (spell:gsub("^Blessing of ", "")), (s:gsub("^Blessing of ", "")))
+        end
+    end
+    return spell, why
+end
+
+-- Could this paladin add a kind we don't carry yet? Their spellbook can't be read, so their level
+-- stands in for it (BLESSING_KINDS.level). A level we can't read is "we don't know", which asks.
+local function CanAddBlessing(unit, carried)
+    local lvl = Clean(UnitLevel(unit))
+    for kind, info in pairs(BW.BLESSING_KINDS) do
+        if not carried[kind] and (not lvl or lvl <= 0 or lvl >= info.level) then return true end
     end
     return false
 end
@@ -1051,9 +1173,7 @@ local function BlessingsFromOthers(m, mySpell)
         local a = m.auras[n]
         -- Same rule as HasMyBlessing: another paladin's Sacrifice is their slot spent on us.
         if a and (BW.BLESSING_SITUATIONAL[n] or not Expiring(a)) then
-            local mine = (a.source and UnitIsUnit(a.source, "player"))
-            or (not a.source and (n == mySpell or myBlessing[m.name] == n))
-            if not mine then
+            if not CastByMe(m, n, a, mySpell) then
                 count = count + 1
                 if a.source then from[#from + 1] = a.source end
             end
@@ -1130,26 +1250,41 @@ local function AuraPalette(def, me)
     return out
 end
 
--- { { kind, spell, targets = { member, ... } }, ... } in BLESSING_ORDER, only blessings we know and
--- only where someone actually needs one. Targets keep group order, except a failed cast comes first.
-local function BlessingPlan(members)
-    local byKind = {}
+-- Does this person - your target outside the group, or the one named under the row - carry this kind of blessing already, from any paladin, with time
+-- left? Then ours would only replace it, and the row frames that button red so you give another one.
+-- Only what we could read is framed: a blessing hidden behind a secret aura is "we don't know", so it
+-- is never framed - and one we did read is framed even if another one next to it was secret.
+local function TargetHas(t, spell)
+    if not t then return false end
+    for _, n in ipairs(KindNames(spell)) do
+        local a = t.auras[n]
+        if a and not Expiring(a) then return true end
+    end
+    return false
+end
+
+-- { { kind, spell, targets = queue }, ... } in BLESSING_ORDER, one button per blessing you know.
+-- `queue` is ONE list, the same table on every button: everyone waiting for a blessing from you,
+-- nearest first, a failed cast at the front. Its head is the person named under the row, and every
+-- button's click goes to them - which blessing is your choice (the owner, 2026-11-29: "under står
+-- navnet på recipient og så velger man buff selv"). The rules still decide WHO is waiting; what they
+-- would have given is kept on the member (`wants`, `why`) for the tooltip to suggest, nothing more.
+-- `targeted` is the player outside your group you have targeted (RowTarget): they bring the row
+-- up by themselves, because a click on it now goes to them.
+local function BlessingPlan(members, targeted)
+    local queue = {}
     for _, m in ipairs(members) do
-        local spell, why = BlessingFor(m)
-        if spell and not HasMyBlessing(m, spell) and not BuffedRecently(m.name) then
-            for kind, info in pairs(BW.BLESSING_KINDS) do
-                if info.spell == spell then
-                    byKind[kind] = byKind[kind] or {}
-                    m.why = why
-                    table.insert(byKind[kind], m)
-                end
-            end
+        local spell, why = BlessingForUs(m)
+        if spell and not HasMyBlessing(m, spell) and not KindFromOther(m, spell)
+            and not BuffedRecently(m.name) then
+            m.wants, m.why = spell, why
+            queue[#queue + 1] = m
         end
     end
     -- Nobody needs anything: no blessing row at all.
     --
-    -- Once somebody does, you get every blessing you know, spares included, so there is a button for
-    -- the click the rules would never make. But when the whole row is spares it is not a palette, it
+    -- Once somebody does, you get every blessing you know, all aimed at them, so the choice is yours.
+    -- But when nobody is waiting it is not a palette, it
     -- is icons sitting on the bar after the job is done - and a solo paladin who had just blessed
     -- himself read exactly that as blessings that would not go away.
     -- He said so twice. Greying them was not enough; the honest answer is that there is nothing there.
@@ -1157,26 +1292,30 @@ local function BlessingPlan(members)
     -- This is a reversal: the row was made always-visible a few commits ago on the reasoning that a
     -- palette you cannot see is a palette you cannot use. That reasoning was mine and it was wrong
     -- about the common case, which is standing around with nothing to do.
-    if not next(byKind) then return {} end
+    --
+    -- Somebody you have targeted is the exception: choosing them is the
+    -- job, and the row is how you do it.
+    if #queue == 0 and not targeted then return {} end
 
+    -- a cast that failed (out of range, immune, moving) is tried again first
+    table.sort(queue, function(a, b)
+        local ra, rb = retryFirst[a.name] and 1 or 0, retryFirst[b.name] and 1 or 0
+        if ra ~= rb then return ra > rb end
+        -- rank, not order: it already carries "nearest band first, group order inside it".
+        return (a.rank or 0) < (b.rank or 0)
+    end)
+
+    -- Every blessing you know, all of them lit: none is "the right one" any more, so none is dimmed.
+    -- The row used to split the group by what the rules picked - Kings for these, Wisdom for those -
+    -- and grey out the blessings nobody was down for. The owner (2026-11-29): "i party når noen
+    -- mangler buff så gjør vi ingen grå ... så velger man selv hvilke de skal få".
     local plan = {}
     for _, kind in ipairs(BW.BLESSING_ORDER) do
         local spell = KindSpell(kind)
         if spell then                      -- one button per blessing you actually know
-            local list = byKind[kind] or {}
-            -- a cast that failed (out of range, immune, moving) is tried again first
-            table.sort(list, function(a, b)
-                local ra, rb = retryFirst[a.name] and 1 or 0, retryFirst[b.name] and 1 or 0
-                if ra ~= rb then return ra > rb end
-                -- rank, not order: it already carries "nearest band first, group order inside it".
-                return (a.rank or 0) < (b.rank or 0)
-            end)
             plan[#plan + 1] = {
-                kind = kind, spell = spell, targets = list,
-                -- Once the row is up you get every blessing you know, so you can always overrule the
-                -- rules by hand. This one nobody asked for: dimmed, no count, "spare" where a name
-                -- would go, and a click puts it on whoever you point at.
-                spare = #list == 0,
+                kind = kind, spell = spell, targets = queue,
+                onTarget = TargetHas(targeted, spell) or nil,   -- the target has this kind already
             }
         end
     end
@@ -1200,7 +1339,7 @@ function BW:Compute()
     -- fetching it - the field kept its value from the previous pass and the aura buttons were appended
     -- to it AGAIN. Compute runs several times per refresh, so the row grew by one aura per call,
     -- without limit. The test that found it asked for one button and got three of the same aura.
-    local blessPlan, auraPalette
+    local blessPlan, auraPalette, blessTarget
     if not me then return entries end
 
     for _, def in ipairs(BW.BUFFS) do
@@ -1320,36 +1459,43 @@ function BW:Compute()
                 -- something to hand a click to, and the tooltip says so instead of failing quietly.
                 local mine = def.class == myClass and FirstKnown(def.cast)
                 if mine and BW.db.blessRow and not IsInRaid() then
-                    blessPlan = BlessingPlan(members)
+                    blessTarget = RowTarget()
+                    blessPlan = BlessingPlan(members, blessTarget)
                 elseif mine then
                     local missing = {}
                     for _, m in ipairs(members) do
-                        if not HasMyBlessing(m, (BlessingFor(m))) then
+                        local spell = BlessingForUs(m)
+                        if not HasMyBlessing(m, spell) and not (spell and KindFromOther(m, spell)) then
                             missing[#missing + 1] = m
                         end
                     end
                     if #missing > 0 then
                         -- The nearest one who needs it, because the list is already in that order.
                         local target = missing[1]
-                        local spell, why = BlessingFor(target)
+                        local spell, why = BlessingForUs(target)
                         entries[#entries + 1] = { key = def.key, def = def,
                             mode = IsInRaid() and "count" or "cast",
                             spell = spell, why = why, targets = missing, target = target }
                     end
                 end
-                -- From the other paladins: you should carry one blessing from each of them.
+                -- From the other paladins: one blessing from each of them, but only of a kind you don't
+                -- carry yet, so a paladin is asked only when he could have trained one (KindsCarried).
                 local pals = Providers(def, providers.PALADIN, members)
                 if pals and not me.unreadable then
-                    local have, from = BlessingsFromOthers(me, myClass == "PALADIN" and BlessingFor(me) or nil)
+                    local mySpell = myClass == "PALADIN" and BlessingFor(me) or nil
+                    local have, from = BlessingsFromOthers(me, mySpell)
                     if have < #pals and #from == have then
+                        local carried = KindsCarried(me, mySpell)
                         local ask = {}
                         for _, p in ipairs(pals) do
                             local gave = false
                             for _, s in ipairs(from) do if UnitIsUnit(s, p) then gave = true end end
-                            if not gave then ask[#ask + 1] = p end
+                            if not gave and CanAddBlessing(p, carried) then ask[#ask + 1] = p end
                         end
-                        entries[#entries + 1] = { key = def.key .. ":ask", def = def, mode = "ask",
-                            spell = "a Blessing", providers = ask }
+                        if #ask > 0 then
+                            entries[#entries + 1] = { key = def.key .. ":ask", def = def, mode = "ask",
+                                spell = "a Blessing", providers = ask }
+                        end
                     end
                 end
             end
@@ -1359,6 +1505,8 @@ function BW:Compute()
     -- One assignment, every pass, whatever the loop did. The auras go after the blessings: one run
     -- of "things I cast on purpose", as against the reminders below them. They stand on their own,
     -- because having no aura up is a real gap whether or not anybody wants a blessing.
+    -- Kept for UNIT_AURA: their buffs changing (yours landing on them) moves the red frame.
+    BW.blessTarget = blessTarget
     if myClass == "PALADIN" and BW.db.blessRow then
         BW.blessPlan = blessPlan or {}
         for _, e in ipairs(auraPalette or {}) do BW.blessPlan[#BW.blessPlan + 1] = e end
@@ -1952,6 +2100,7 @@ end
 -- ---------------------------------------------------------------------------
 -- The blessing row's buttons
 -- ---------------------------------------------------------------------------
+
 local function BlessTooltip(self)
     local p = self.plan
     if not p then return end
@@ -1963,6 +2112,14 @@ local function BlessTooltip(self)
     -- The three clicks, spelled out on every button: this is where the mechanism lives, which is why
     -- the label under the icon is free to answer one question and only that one.
     local function Clicks(leftLine)
+        -- Aimed at your target: say so by name, as long as the game would still pick it. In combat the
+        -- button keeps what it was given at the pull, so this asks the target as it is now.
+        if self.aimed and TargetTakesIt() then
+            local name = Clean(GetUnitName("target", true))
+            local _, class = UnitClass("target")
+            leftLine = name and ("Click: on %s, your target."):format(
+                (LIB and LIB.ColorName(name, Clean(class))) or ShortName(name)) or "Click: on your target."
+        end
         GameTooltip:AddLine(leftLine, 0.4, 1, 0.4)
         GameTooltip:AddLine("Right-click: on yourself.", 0.4, 1, 0.4)
         GameTooltip:AddLine("Shift-click: on whoever you point at, or your target.", 0.4, 1, 0.4)
@@ -1990,20 +2147,30 @@ local function BlessTooltip(self)
         GameTooltip:Show()
         return
     end
-    if p.spare then
-        GameTooltip:AddLine("Nobody needs this one by the rules.", 1, 1, 1)
-        Clicks("Click: on yourself.")
+    -- The red frame's reason, in words: whoever the click goes to - your target, or the person named
+    -- under the row - carries this kind already. ApplyBlessRow decided it, so frame and words agree.
+    local red = self.redFor
+    if red then
+        GameTooltip:AddLine(("%s already has this one - yours would replace it."):format(
+            (LIB and LIB.ColorName(red.name, red.class)) or ShortName(red.name)),
+            1, 0.35, 0.3, true)
+    end
+    -- Nobody waiting: the row is only up because you have a player targeted (Clicks names them).
+    local first = p.targets[1]
+    if not first then
+        Clicks("Click: on yourself, or on the player you target.")
         return
     end
-    local first = p.targets[1]
-    if first then
-        local lvl = Clean(UnitLevel(first.unit))
-        -- "you", not the character name, for the same reason the row says it: one person, one name.
-        GameTooltip:AddLine(("Next: %s%s%s"):format(
-            first.isMe and "you" or (LIB and LIB.ColorName(first.name, first.class) or first.name),
-            lvl and lvl > 0 and (" - " .. lvl) or "", first.class and (" " .. first.class:lower()) or ""), 1, 1, 1)
-        if first.why then GameTooltip:AddLine(p.spell:gsub("^Blessing of ", "") .. " - " .. first.why,
-            0.7, 0.7, 0.8, true) end
+    local lvl = Clean(UnitLevel(first.unit))
+    -- "you", not the character name, for the same reason the row says it: one person, one name.
+    GameTooltip:AddLine(("Next: %s%s%s"):format(
+        first.isMe and "you" or (LIB and LIB.ColorName(first.name, first.class) or first.name),
+        lvl and lvl > 0 and (" - " .. lvl) or "", first.class and (" " .. first.class:lower()) or ""), 1, 1, 1)
+    -- What the rules would have given them, on that one button only: a suggestion, never a choice.
+    -- Every button casts on them; you pick which.
+    if first.why and first.wants == p.spell then
+        GameTooltip:AddLine("Suggested: " .. p.spell:gsub("^Blessing of ", "") .. " - " .. first.why,
+            0.7, 0.7, 0.8, true)
     end
     -- A few names, not a whole raid: the count on the button already says how many there are.
     if #p.targets > 1 then
@@ -2018,7 +2185,9 @@ local function BlessTooltip(self)
         GameTooltip:AddLine("Then: " .. table.concat(names, ", ")
             .. (rest > 0 and (" and " .. rest .. " more") or ""), 1, 1, 1, true)
     end
-    Clicks("Click: cast it and move on.")   -- Clicks shows the tooltip; filling it is not showing it
+    Clicks(("Click: on %s, then on to the next."):format(first.isMe and "yourself"
+        or ((LIB and LIB.ColorName(first.name, first.class)) or ShortName(first.name))))
+    -- Clicks shows the tooltip; filling it is not showing it
 end
 
 -- Can this spell be cast this instant? true, false, or nil for "we cannot tell".
@@ -2152,8 +2321,17 @@ local function BlessButton(i)
         if IsShiftKeyDown() then
             who = nil                    -- you pointed at somebody; we do not know who, and a guess
                                          -- here would take the wrong person off the list
+        elseif button ~= "RightButton" and self.aimed and TargetTakesIt() then
+            -- The macro's [@target] clause won: whoever you have targeted got it. Only a groupmate is
+            -- in a queue to mark; a stranger is nobody's turn, so there is nothing to take back either.
+            if Clean(UnitIsUnit("target", "player")) then
+                who = GetUnitName("player", true)
+            elseif Clean(UnitInParty("target")) or Clean(UnitInRaid("target")) then
+                who = Clean(GetUnitName("target", true))
+            end
         elseif button == "RightButton" or not self.target then
-            who = GetUnitName("player", true)   -- right-click, and a spare's left-click, land on you
+            who = GetUnitName("player", true)   -- right-click lands on you, and so does a button
+                                                -- with nobody to aim at
         else
             who = self.target.name
         end
@@ -2186,20 +2364,21 @@ function BW:ApplyBlessRow()
     if bar.blessWho then bar.blessWho:SetAlpha(1) end
 
     local plan = self.blessPlan or {}
+    -- A player you have targeted takes every blessing's left click: somebody outside your group, out
+    -- in the world (BlessableTarget says who). The line under the row says "your target", the red
+    -- frames say what they have, and clearing the target gives the queue back. A groupmate, or anyone
+    -- inside an instance, changes nothing: the row is the ordinary one.
+    local tgt = BlessableTarget()
+    local targeted = tgt
 
-    -- The one name under the row: whoever you would buff next, which is the head of whichever queue
-    -- starts with the closest person - members are already sorted that way, so it is the lowest rank.
-    -- The blessing's name goes with it, because a name on its own under a row of buttons does not tell you
-    -- which one to press.
-    local nextKind, nextWho
+    -- The one name under the row: whoever you would buff next, the head of the queue every blessing
+    -- button shares. Only the name: every button goes to them, so which one to press is yours to say.
+    local nextWho
     for _, p in ipairs(plan) do
-        local head = p.targets[1]
-        if head and (not nextWho or (head.rank or 0) < (nextWho.rank or 0)) then
-            nextKind, nextWho = p.kind, head
-        end
+        if not p.aura and p.targets[1] then nextWho = p.targets[1] break end
     end
     if bar.blessWho then
-        if self.db.blessNames and nextWho then
+        if self.db.blessNames and (nextWho or targeted) then
             -- Directly under the palette's last row of icons, and centred on the PALETTE rather than
             -- on the bar, so it stays attached to the buttons it is talking about however many
             -- missing-buff icons are showing below.
@@ -2220,10 +2399,15 @@ function BW:ApplyBlessRow()
             bar.blessWho:SetWidth(math.max(160, paletteW))
             bar.blessWho:SetPoint("TOP", bar, "TOPLEFT", paletteW / 2,
                 -((rows - 1) * ROW_H + SIZE) - 1)
-            local label = (BW.BLESSING_LABEL[nextKind] or nextKind):gsub("^Blessing of ", "")
             -- Lighter than the grey used inside tooltips: the same 888888 that reads as "secondary"
             -- on a dark tooltip background is nearly invisible on open ground.
-            bar.blessWho:SetText(("%s |cffc8c8c8%s|r"):format(RowName(nextWho), label))
+            if targeted then
+                -- Every left click goes to them now, so they are who the row is about.
+                bar.blessWho:SetText(("%s |cffc8c8c8your target|r"):format(
+                    RowName({ name = targeted.name, class = targeted.class })))
+            else
+                bar.blessWho:SetText(RowName(nextWho))
+            end
             bar.blessWho:Show()
         else
             bar.blessWho:SetText("")
@@ -2235,56 +2419,75 @@ function BW:ApplyBlessRow()
         local b = BlessButton(i)
         b.plan = p
         PlaceIcon(b, i, bar)          -- slot i, always: see the note in Apply about the row moving
-        -- Who the click will buff: the head of the queue, which is the nearest one who needs it
-        -- because ScanGroup sorted them that way. We do not look for one "in range" first - deciding
-        -- that is how the row ended up full of buttons that did nothing.
+        -- Who the click will buff: the head of the queue, the person named under the row, the same on
+        -- every blessing button. Nearest first because ScanGroup sorted them that way. We do not look
+        -- for one "in range" first - deciding that is how the row ended up full of buttons that did
+        -- nothing. Nobody waiting (only with a player targeted) leaves it to the target, else you.
         local target = p.targets[1]
-        b.target = target                     -- the click marks THIS person, not targets[1]
+        b.target = target                     -- the click marks THIS person
         b.unit = target and target.unit or nil
         b.icon:SetTexture(C_Spell.GetSpellTexture(p.spell)
             or "Interface\\Icons\\Spell_Holy_FistOfJustice")
-        -- A spare has to be unmistakable rather than just faint: a dim icon still reads as a buff
-        -- that would not come off, which is exactly how the palette was misread. So a spare loses its
-        -- colour as well - the bar already says "someone else's to cast" that way. Distance is not a
-        -- state here; it used to dim to 0.55 for "too far away", which was a claim we could not back
-        -- up. Alpha on the whole button, so the plate behind the icon fades with it.
-        --
-        -- An aura is never spare and never grey: it is only here when you have none up, and then
-        -- every one of them is worth pressing.
-        if p.aura then
-            b:SetAlpha(1)
-            b.icon:SetDesaturated(false)
+        -- Always lit. A blessing the rules did not pick for anyone used to be grey, and the owner read
+        -- it as off-limits: "i party når noen mangler buff så gjør vi ingen grå" (2026-11-29). Every
+        -- button now goes to the same person, so none is the wrong one. Distance is not a state either;
+        -- it used to dim to 0.55 for "too far away", which was a claim we could not back up.
+        b:SetAlpha(1)
+        b.icon:SetDesaturated(false)
+        -- The plan's reading has to be about THIS target: a new target arrives here a moment before
+        -- the refresh that reads their buffs, and the last person's red frames must not carry over.
+        local framed = targeted and p.onTarget and BW.blessTarget and BW.blessTarget.name == targeted.name
+        -- No target: the click goes to the person named under the row, and if they carry this kind
+        -- already - from another paladin - ours would only replace it. Same red, same reason: "så jeg
+        -- kan gi en av de andre".
+        local redFor = framed and targeted
+            or (not targeted and not p.aura and TargetHas(target, p.spell) and target) or nil
+        b.redFor = redFor
+        if redFor then
+            b.border:SetVertexColor(0.9, 0.12, 0.1)
         else
-            b:SetAlpha(p.spare and 0.4 or 1)
-            b.icon:SetDesaturated(p.spare and true or false)
+            b.border:SetVertexColor(1, 0.82, 0.3)
         end
         b.icon:SetAlpha(1)
         b.stale:Hide()
-        b.count:SetText(#p.targets > 1 and #p.targets or "")
+        -- No count: every blessing button shares one queue, so a number on each would be the same
+        -- number five times. Who comes after is in the tooltip.
+        b.count:SetText("")
         -- Three clicks, one button. The client picks between them when you press it, not when we set
         -- them, so all three keep working in combat - where an attribute cannot be changed and the
         -- name under the icon is frozen at the pull. The label can go stale; the clicks cannot.
         --
-        --   left        the person the rules picked, the one named under the icon. An explicit unit
+        --   left        the person named under the row, on every button. An explicit unit
         --               with no mouseover or target clause in front of it: the cursor is on this
         --               button when you click it, so a [@target] clause would quietly win and put the
         --               blessing on whoever you happened to have selected instead of who it names.
+        --               The one exception is a PLAYER outside your group you have targeted
+        --               - see `aimed` below - and then the name line and the tooltip say so,
+        --               so it is never quiet.
         --   right       you, always, whatever the queue says. No waiting for your own turn.
         --   shift+left  whoever you are pointing at, else your target. The manual override, and a
         --               macro because only a macro is read at the moment of the click - which is also
         --               what makes it the one way to redirect a cast mid-fight.
         --
-        -- A blessing nobody is waiting for aims its left click at you as well, so no button in the
-        -- row is ever a dead click and the row can afford to show every blessing you know.
+        -- With nobody waiting the row is only up for a player you have targeted, and the fallback in
+        -- the macro is you, so no button in the row is ever a dead click.
         -- An aura only ever goes on you, so all three clicks are the same cast. Setting them anyway
         -- keeps one code path and means a right-click does not fall through to something surprising.
         local left = p.aura and "player" or (b.unit or "player")
-        local action = p.spell .. "|" .. left
+        -- ...except when a player you have targeted takes it (see `tgt` above). Then left is a macro,
+        -- read when you click: your target while the game would still accept it, else whoever the
+        -- button would have had anyway - so a fight that swaps your target for a monster falls back to
+        -- the queue (or to you) rather than to nothing.
+        local aimed = not p.aura and tgt or nil
+        b.aimed = aimed
+        local leftMacro = aimed and ("/cast [@target,help,nodead][@%s] %s"):format(left, p.spell) or nil
+        local action = p.spell .. "|" .. left .. "|" .. (leftMacro or "")
         if b.action ~= action then
             b.action = action
-            b:SetAttribute("type1", "spell")
-            b:SetAttribute("spell1", p.spell)
-            b:SetAttribute("unit1", left)
+            b:SetAttribute("type1", leftMacro and "macro" or "spell")
+            b:SetAttribute("macrotext1", leftMacro)
+            b:SetAttribute("spell1", not leftMacro and p.spell or nil)
+            b:SetAttribute("unit1", not leftMacro and left or nil)
             b:SetAttribute("type2", "spell")
             b:SetAttribute("spell2", p.spell)
             b:SetAttribute("unit2", "player")
@@ -3065,7 +3268,8 @@ function BW.SelfTest()
             BlessTooltip(b)
             -- A visible blessing button with no click action is the bug the user actually reported,
             -- twice, from two different causes. There is no state that is allowed to be inert any
-            -- more: a spare casts on you, and anyone else's button tries and lets the game refuse.
+            -- more: every button casts on the person named under the row (or you), and the game refuses
+            -- what it will.
             if not b:GetAttribute("type") then
                 return false, ("the %s button is showing and does nothing when clicked"):format(
                     b.plan.kind)
@@ -3115,6 +3319,7 @@ f:RegisterEvent("PLAYER_TALENT_UPDATE")        -- a point spent changes what we 
 f:RegisterEvent("TRAIT_CONFIG_UPDATED")
 f:RegisterEvent("LEARNED_SPELL_IN_SKILL_LINE") -- trained something: it may be a blessing
 f:RegisterEvent("UI_ERROR_MESSAGE")            -- the client refused: our optimistic mark was wrong
+f:RegisterEvent("PLAYER_TARGET_CHANGED")       -- a player you target can take a blessing's left click
 -- Is this aura update about a buff we watch? Full updates and unreadable ones count; otherwise only
 -- added watched buffs, and removed or changed auras we saw as watched on the last scan.
 local function AuraUpdateMatters(unit, info)
@@ -3174,7 +3379,9 @@ f:SetScript("OnEvent", function(_, event, unit, info)
     end
     if not BW.db then return end
     if event == "UNIT_AURA" then
-        if unit ~= "player" and not (unit and (unit:find("^party") or unit:find("^raid"))) then return end
+        -- ...and the target, while the row is about them: your blessing landing moves the red frame.
+        if unit ~= "player" and not (unit and (unit:find("^party") or unit:find("^raid")))
+            and not (unit == "target" and BW.blessTarget) then return end
         if InCombatLockdown() or not AuraUpdateMatters(unit, info) then return end
         BW:ScheduleRefresh(unit == "player" and 0.2 or 0.4)   -- your own cast first, a groupmate's next
     elseif event == "UNIT_POWER_UPDATE" then
@@ -3209,6 +3416,15 @@ f:SetScript("OnEvent", function(_, event, unit, info)
         BW:ScheduleRefresh()
     elseif event == "PLAYER_UPDATE_RESTING" then
         if not InCombatLockdown() then BW:Refresh() end
+    elseif event == "PLAYER_TARGET_CHANGED" then
+        -- Who a click goes to changes at once, so a click straight after targeting already lands on
+        -- them. Then a refresh shortly after reads the new target's buffs: a player from outside the
+        -- group brings the row up and gets the red frames. In combat the buttons cannot change at all
+        -- - their macro asks the target when clicked.
+        if not InCombatLockdown() then
+            BW:ApplyBlessRow()
+            BW:ScheduleRefresh(0.1)
+        end
     elseif event == "SPELL_UPDATE_COOLDOWN" then
         BW:PaintRowCooldowns()
     elseif event == "MINIMAP_UPDATE_TRACKING" then

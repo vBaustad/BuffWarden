@@ -26,15 +26,21 @@ it. When someone else has it, a click whispers them to ask. When nothing is miss
   buff like Divine Spirit once someone in the group is seen carrying it.
 - **Orange icon: running out soon.** Under 5 minutes left by default (change it in the settings); short
   buffs warn at a tenth of their duration. The icon shows the time left.
-- **Blessings.** You should carry one Blessing from each paladin in the group. As a paladin you get a row
-  with one button per Blessing you know, each showing who the next click will buff and why. The defaults
+- **Blessings.** You should carry one Blessing from each paladin in the group, each a different one. As a
+  paladin you get a row
+  with one button per Blessing you know, all lit and all aimed at the player named under the row: you
+  pick which blessing they get, and the next name comes up. The tooltip suggests one, and the suggestions
   suit a dungeon or levelling group: Kings for anyone with a mana bar who never heals (mage, warlock,
   hunter), Wisdom for the classes that might be your healer (priest, druid, shaman, paladin), Might for
-  pure melee. Hunters never get Might: in this client Blessing of Might is melee attack power, which does
-  nothing for a shot, while Kings gives them 10% agility. Set it per class or per person in the settings
-  and your choice always wins. The row appears only when
-  somebody actually needs a blessing; when it is up, the ones nobody asked for are dimmed, and a click puts
-  one on whoever you point at or have targeted.
+  pure melee. Hunters are never offered Might: in this client Blessing of Might is melee attack power,
+  which does nothing for a shot, while Kings gives them 10% agility. Set the suggestion per class or per
+  person in the settings. The row appears when somebody needs a blessing from you, and a blessing they
+  already have from another paladin is framed red. Target a player who is not
+  in your group, out in the world, and the row
+  comes up for them even when nobody else needs anything: every blessing aimed at them, and the ones they
+  already have framed red. A groupmate targeted, or anyone inside a dungeon, raid or battleground, changes
+  nothing. Right-click is always you. With another paladin in the group, someone who
+  already has your usual blessing from them is suggested the next one that helps instead.
 - **Weapon buffs.** Sharpening stones, weightstones, oils and shaman imbues, with one click to apply the
   right one from your bags. A stone is matched to your weapon, and nothing is shown unless you carry one
   that fits (never for a fishing pole).
