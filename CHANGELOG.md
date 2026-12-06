@@ -1,6 +1,6 @@
 # BuffWarden
 
-## Unreleased
+## 1.5.0
 
 - **Bless the player you target.** Target a player passing on the road, not in your group, and the blessing row comes up, even when everyone else is blessed, with every blessing you know lit and aimed at them. The ones they already have, from you or another paladin, get a red frame so you can give one of the others, and the line under the row names them. Your groupmates, monsters, NPCs and the dead change nothing, nor does anyone inside a dungeon, raid or battleground: there the row works as before. Right-click is still you.
 - **Every blessing goes to the player named under the row, and you pick which.** In a group, the line under the blessing row names who is next, and every blessing button is lit and goes to them: press the one you want them to have, and the next name comes up. BuffWarden used to split the group by its own picks, Kings for these and Wisdom for those, and dim the blessings it had picked for nobody, so a shaman down for Wisdom could not simply be given Kings. The tooltip still suggests one for them, and a blessing they already have from another paladin is framed red. The buttons no longer show a count; the tooltip lists who comes next. Right-click is still you.
