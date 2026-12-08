@@ -54,14 +54,16 @@ it. When someone else has it, a click whispers them to ask. When nothing is miss
   not readable and BuffWarden never guesses at it.
 - **Ready check.** Optionally lists what you can cast and what you're missing in chat.
 
-**The weapon buff is the exception in combat.** A weapon enchant is item state rather than a buff, so
-BuffWarden reads it during a fight: a small readout shows the time left and warns when it runs out, while
-everything else is hidden.
+**Weapon buffs work in combat.** The game doesn't hide a stone, oil, poison or imbue the way it hides
+buffs, so BuffWarden keeps showing it during a fight. If it has less than ten minutes left when the fight
+starts, its icon stays clickable: dim while there is time, bright when it is running out, and a click applies it
+again. For a rogue, each hand gets the poison it already has. One with more time left shows if it runs out
+in a long fight, but can only be applied after the fight.
 
 Other buffs can't be read in combat on Forever; the bar keeps its pre-pull state and updates when combat ends.
 It hides in combat by default (you can keep it shown in the settings; it then wears a small clock until
-combat ends). During some encounters the game hides buffs outside combat too, and BuffWarden then shows
-nothing rather than guessing.
+combat ends). In battlegrounds and during some encounters the game hides buffs outside combat too, and
+BuffWarden then shows only your weapon buffs rather than guessing at the rest.
 
 ## Getting started
 

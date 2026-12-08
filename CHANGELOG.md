@@ -1,5 +1,10 @@
 # BuffWarden
 
+## Unreleased
+
+- **Stones, oils and poisons can be applied in combat.** If a weapon buff has less than ten minutes left when a fight starts, its icon stays on screen during the fight and a click applies it again. It is dim while there is time left and lights up when it is running out. For a rogue, each hand gets the poison it already has. One with more time left still shows if it runs out in a long fight, but can only be applied after the fight.
+- **Weapon buffs no longer vanish in battlegrounds.** Your stones, oils and poisons stay on the bar there, ready to click, even while other buffs can't be read.
+
 ## 1.5.0
 
 - **Bless the player you target.** Target a player passing on the road, not in your group, and the blessing row comes up, even when everyone else is blessed, with every blessing you know lit and aimed at them. The ones they already have, from you or another paladin, get a red frame so you can give one of the others, and the line under the row names them. Your groupmates, monsters, NPCs and the dead change nothing, nor does anyone inside a dungeon, raid or battleground: there the row works as before. Right-click is still you.

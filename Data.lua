@@ -607,3 +607,16 @@ BW.POISON_ENCHANTS = {
     [7542] = "temp", [7651] = "temp",                                     -- Occult Poison I-II
     [7256] = "temp", [7255] = "temp", [7254] = "temp",                    -- Atrophic, Numbing, Sebacious
 }
+
+-- Which poison each of those enchant IDs is (same IDs, same build), so the in-combat button for a hand
+-- can coat it again with the poison that is on it now rather than the first one in the bags.
+BW.POISON_KIND_BY_ENCHANT = {
+    [323] = "instant", [324] = "instant", [325] = "instant", [623] = "instant", [624] = "instant",
+    [625] = "instant",
+    [7] = "deadly", [8] = "deadly", [626] = "deadly", [627] = "deadly", [2630] = "deadly",
+    [703] = "wound", [704] = "wound", [705] = "wound", [706] = "wound",
+    [22] = "crippling", [603] = "crippling",
+    [35] = "mindnumbing", [23] = "mindnumbing", [643] = "mindnumbing",
+    [7542] = "occult", [7651] = "occult",
+    [7256] = "atrophic", [7255] = "numbing", [7254] = "sebacious",
+}

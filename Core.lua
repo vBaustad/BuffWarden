@@ -545,10 +545,26 @@ end
 function BW.CarryingImbue(name) return Carrying(BW.MAGE_IMBUES, name) end
 function BW.CarryingFamiliar(name) return Carrying(BW.MAGE_FAMILIARS, name) end
 
+-- The poison to coat a hand with again: the kind on it now (its enchant ID says which), the strongest
+-- rank of that kind you carry; else the first poison in the row's order. The in-combat button is armed
+-- before the pull and can't change in the fight, so it should keep the hand as the player set it up.
+local function PoisonFor(enchantID)
+    local list = CarriedPoisons()
+    local kind = enchantID and BW.POISON_KIND_BY_ENCHANT[enchantID]
+    if kind then
+        for _, p in ipairs(list) do
+            if p.kind == kind then return p end
+        end
+    end
+    return list[1]
+end
+
 -- What we'd offer for this weapon slot, or nil when there is nothing to say.
 -- `side` is for a rogue, whose hand has two coats: "poison" reads and offers the poison, "stone" the
 -- stone or oil beside it. Every other class leaves it nil and reads whatever is on the weapon.
-local function WeaponEntry(w, side)
+-- `window` is how much time left still counts as worth an entry: WEAPON_WARN for the bar and the
+-- readout, longer for the in-combat buttons, which have to exist before the coat runs low.
+local function WeaponEntry(w, side, window)
     local itemID, subClassID = EquippedWeapon(w.inv)
     if not itemID then return nil end
     local full = WeaponEnchant(w.slot)
@@ -565,7 +581,7 @@ local function WeaponEntry(w, side)
     end
     local missing = state.left <= 0
     local expiring = (not missing) and state.left <= WEAPON_WARN and state.left or nil
-    if not missing and not expiring then return nil end
+    if not missing and state.left > (window or WEAPON_WARN) then return nil end
 
     local imbue, item, none
     if myClass == "SHAMAN" and w.slot == 0 then
@@ -589,7 +605,7 @@ local function WeaponEntry(w, side)
         -- stand-in for the poison.
         local pref = (w.slot == 0) and BW.db.poisonMain or BW.db.poisonOff
         if pref == "none" then return nil end
-        item = CarriedPoisons()[1]
+        item = PoisonFor(state.id)
         if not item then return nil end
         none = "no poison"
     end
@@ -608,7 +624,7 @@ local function WeaponEntry(w, side)
     end
     local itemName = item and (C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id))
     return {
-        key = w.key, mode = "weapon", slot = w, expiring = expiring,
+        key = w.key, mode = "weapon", slot = w, side = side, expiring = expiring,
         spell = imbue or itemName or "Weapon buff",
         imbue = imbue, item = item, itemName = itemName,
         left = state.left, missing = missing,
@@ -662,6 +678,29 @@ local function PoisonEntries()
         }
     end
     return out
+end
+
+-- The weapon icons on the bar. Item state, not auras, so Refresh asks for these alone while auras are
+-- secret outside combat - in a battleground, all the time. Before, the whole bar went blank there and the
+-- poisons and stones went with it, though nothing about them was hidden (the owner, 2026-12-08).
+function BW.WeaponBarEntries()
+    local entries = {}
+    if not BW.db.weaponBuffs then return entries end
+    if MyClass() == "ROGUE" then
+        -- Both coats, side by side: the poison row, and a stone for each hand that has none. A
+        -- rogue with no poison yet (below 20) gets the stones alone, as before.
+        for _, e in ipairs(PoisonEntries() or {}) do entries[#entries + 1] = e end
+        for _, w in ipairs(WEAPON_SLOTS) do
+            local e = WeaponEntry(w, "stone")
+            if e then entries[#entries + 1] = e end
+        end
+    else
+        for _, w in ipairs(WEAPON_SLOTS) do
+            local e = WeaponEntry(w)
+            if e then entries[#entries + 1] = e end
+        end
+    end
+    return entries
 end
 
 -- The weapon entries the in-combat readout shows and the self-test counts: one per hand, and for a
@@ -1514,22 +1553,7 @@ function BW:Compute()
         BW.blessPlan = nil
     end
 
-    if BW.db.weaponBuffs then
-        if myClass == "ROGUE" then
-            -- Both coats, side by side: the poison row, and a stone for each hand that has none. A
-            -- rogue with no poison yet (below 20) gets the stones alone, as before.
-            for _, e in ipairs(PoisonEntries() or {}) do entries[#entries + 1] = e end
-            for _, w in ipairs(WEAPON_SLOTS) do
-                local e = WeaponEntry(w, "stone")
-                if e then entries[#entries + 1] = e end
-            end
-        else
-            for _, w in ipairs(WEAPON_SLOTS) do
-                local e = WeaponEntry(w)
-                if e then entries[#entries + 1] = e end
-            end
-        end
-    end
+    for _, e in ipairs(BW.WeaponBarEntries()) do entries[#entries + 1] = e end
 
     -- Icons: the exact spell we'd cast, else the buff's own spell texture. Weapon entries brought theirs.
     -- A lookup can come back empty while the client is still fetching the spell, so fall back rather
@@ -2552,6 +2576,150 @@ local function ReadoutIcon(i)
     return f
 end
 
+-- ---------------------------------------------------------------------------
+-- The in-combat weapon buttons
+-- ---------------------------------------------------------------------------
+-- The readout tells you a coat ran out mid-fight, and a click on it did nothing: a button that uses an
+-- item is a secure button, and the game lets addons neither make, show nor re-aim one in combat (the
+-- owner, 2026-12-08: "addonen lar meg ikke ta det på i combat"). So these are armed out of combat, on
+-- every Refresh: one per coat that is gone or has less than ARM_WINDOW left, aimed at the stone, oil,
+-- poison or imbue that would go on it. Their holder is shown by a state driver in combat only, and in
+-- the fight only what the game allows changes: the picture, the clock and how bright the button is. A
+-- coat with plenty of time at the pull gets no button; should it run out in a long fight, the readout
+-- shows it as before.
+local ARM_WINDOW = 600         -- seconds left at the pull that still earn a button
+local STRIP_DIM = 0.45         -- a button whose coat has more than WEAPON_WARN left
+local strip
+local stripButtons = {}
+local armed = {}               -- [CoatKey] = true for every coat with a button; rebuilt out of combat
+
+local function CoatKey(w, side) return w.key .. "|" .. tostring(side) end
+
+-- Time left on one coat and its enchant's icon: the same coat WeaponEntry reads for that side.
+local function CoatNow(w, side)
+    local full = WeaponEnchant(w.slot)
+    if not full then return 0 end
+    local state = full
+    if side == "poison" then
+        state = full.poison or { left = 0 }
+    elseif side == "stone" then
+        state = full.other or { left = 0 }
+    end
+    return state.left or 0, state.icon
+end
+
+local function StripOnEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+    GameTooltip:AddLine(self.label or "Weapon buff", 1, 0.82, 0.3)
+    GameTooltip:AddLine(self.status or "", 1, 1, 1)
+    if self.applyName then
+        GameTooltip:AddLine("Click to apply " .. self.applyName .. ".", 0.6, 0.6, 0.6, true)
+    end
+    GameTooltip:Show()
+end
+
+local function StripButton(i)
+    if stripButtons[i] then return stripButtons[i] end
+    local b = CreateFrame("Button", "BuffWardenWeaponButton" .. i, strip, "SecureActionButtonTemplate")
+    b:SetSize(SIZE, SIZE)
+    b:RegisterForClicks("AnyUp", "AnyDown")
+    b.border = b:CreateTexture(nil, "BACKGROUND")
+    b.border:SetAllPoints()
+    b.border:SetColorTexture(1, 1, 1)
+    local c = COLORS.weapon
+    b.border:SetVertexColor(c[1], c[2], c[3])
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetPoint("TOPLEFT", 2, -2)
+    b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    b.timer = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.timer:SetPoint("TOP", b, "BOTTOM", 0, -1)
+    b.timer:SetWidth(SIZE + GAP * 2)
+    b.timer:SetWordWrap(false)
+    b:SetScript("OnEnter", StripOnEnter)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:Hide()
+    stripButtons[i] = b
+    return b
+end
+
+-- The picture, the clock and the brightness: everything about the button that may change in a fight.
+local function PaintStripButton(b)
+    local left, icon = CoatNow(b.coat, b.side)
+    local missing = left <= 0
+    local low = not missing and left <= WEAPON_WARN
+    b.icon:SetTexture((not missing and icon) or b.applyIcon)
+    b:SetAlpha((missing or low) and 1 or STRIP_DIM)
+    b.timer:SetText(missing and "" or FmtTime(left))
+    local t = low and COLORS.expiring or COLORS.cast
+    b.timer:SetTextColor(t[1], t[2], t[3])
+    b.status = missing and ((b.none and (b.none:gsub("^%l", string.upper) .. ".")) or "No weapon buff.")
+        or (FmtTime(left) .. " left.")
+end
+
+-- Out of combat only: what each button uses, where it sits, and which coats have one.
+function BW:ArmWeaponStrip()
+    if not self.db or not bar or InCombatLockdown() then return end
+    if not strip then
+        strip = CreateFrame("Frame", "BuffWardenWeaponStrip", UIParent)
+        strip:SetSize(SIZE, SIZE)
+        RegisterStateDriver(strip, "visibility", "[combat] show; hide")
+    end
+    strip:SetScale(self.db.scale or 1)
+    strip:ClearAllPoints()
+    if self.db.hideInCombat then
+        strip:SetPoint("LEFT", bar, "LEFT", 0, 0)
+    else
+        strip:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, GAP)
+    end
+    wipe(armed)
+    local list = {}
+    if self.db.weaponBuffs and not Quiet() then
+        local rogue = MyClass() == "ROGUE"
+        for _, w in ipairs(WEAPON_SLOTS) do
+            local e = WeaponEntry(w, rogue and "poison" or nil, ARM_WINDOW)
+            if e then list[#list + 1] = e end
+            if rogue then
+                e = WeaponEntry(w, "stone", ARM_WINDOW)
+                if e then list[#list + 1] = e end
+            end
+        end
+    end
+    for i, e in ipairs(list) do
+        local b = StripButton(i)
+        PlaceIcon(b, i, strip)
+        -- The same click the bar's weapon icons have: an imbue is cast, an item is used and then
+        -- pointed at the hand.
+        local typ, spell, macro
+        if e.imbue then
+            typ, spell = "spell", e.imbue
+        else
+            typ, macro = "macro", ("/use item:%d\n/use %d"):format(e.item.id, e.slot.inv)
+        end
+        local action = typ .. "|" .. (spell or "") .. "|" .. (macro or "")
+        if b.action ~= action then
+            b.action = action
+            b:SetAttribute("type", typ)
+            b:SetAttribute("spell", spell)
+            b:SetAttribute("macrotext", macro)
+        end
+        b.coat, b.side, b.label, b.none = e.slot, e.side, e.label, e.none
+        b.applyName = e.imbue or e.itemName
+        b.applyIcon = (e.imbue and C_Spell.GetSpellTexture(e.imbue))
+            or (e.item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.item.id)) or FALLBACK_ICON
+        armed[CoatKey(e.slot, e.side)] = true
+        PaintStripButton(b)
+        b:Show()
+    end
+    for i = #list + 1, #stripButtons do
+        stripButtons[i].coat = nil
+        stripButtons[i]:Hide()
+    end
+    strip:SetWidth((BarSize(0, math.max(1, #list))))
+    self.armedCount = #list
+end
+
 -- Sits exactly where the bar sits, in the same row, so in combat it reads like the rest of BuffWarden.
 function BW:UpdateWeaponReadout()
     if not self.db then return end
@@ -2567,19 +2735,30 @@ function BW:UpdateWeaponReadout()
         return
     end
     readout:SetScale(self.db.scale or 1)
-    -- With the bar hidden in combat (the default) this takes its place; with the bar kept visible it
-    -- sits just above, so the live weapon icon never covers the bar's frozen one.
+    -- The armed buttons come first, where the bar would be; they repaint themselves here.
+    local nArmed = self.armedCount or 0
+    for i = 1, nArmed do
+        local b = stripButtons[i]
+        if b and b.coat then PaintStripButton(b) end
+    end
+    -- With the bar hidden in combat (the default) this takes its place, after the armed buttons; with
+    -- the bar kept visible it sits just above, so the live weapon icon never covers the bar's frozen one.
+    local x = nArmed * (SIZE + GAP)
     readout:ClearAllPoints()
     if self.db.hideInCombat then
-        readout:SetPoint("LEFT", bar, "LEFT", 0, 0)
+        readout:SetPoint("LEFT", bar, "LEFT", x, 0)
     else
-        readout:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, GAP)
+        readout:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", x, GAP)
     end
 
     local shown = 0
     -- Same builder as the bar: same icon, same rules about when there is anything to say at all.
-    -- For a rogue that is two per hand, the poison and the stone.
+    -- For a rogue that is two per hand, the poison and the stone. A coat with a button is the button's.
+    local loose = {}
     for _, e in ipairs(WeaponReadout()) do
+        if not armed[CoatKey(e.slot, e.side)] then loose[#loose + 1] = e end
+    end
+    for _, e in ipairs(loose) do
         shown = shown + 1
         local f = ReadoutIcon(shown)
         PlaceIcon(f, shown, readout)
@@ -2746,9 +2925,9 @@ end
 -- Refresh
 -- ---------------------------------------------------------------------------
 -- In combat the bar can't change anyway, so nothing is read until it ends (PLAYER_REGEN_ENABLED
--- refreshes). While auras are secret outside combat (an instance encounter, a restricted map) we can't
--- know what's missing, so the bar shows nothing rather than a guess; ADDON_RESTRICTION_STATE_CHANGED
--- brings it back.
+-- refreshes). While auras are secret outside combat (an instance encounter, a battleground) we can't
+-- know what's missing, so the bar shows no buff rather than a guess, only the weapon icons, which are
+-- item state; ADDON_RESTRICTION_STATE_CHANGED brings the rest back.
 -- Above Refresh, not beside ScheduleRefresh where it is read: Refresh stamps it, and a local
 -- declared below the line that writes it is not the same variable. It was below, so the stamp went to
 -- a global, `lastRefresh` here stayed 0, and `lastRefresh + MIN_GAP - GetTime()` was always a large
@@ -2763,12 +2942,17 @@ function BW:Refresh()
         self.dirty = true
         return
     end
-    local entries = {}
+    local entries
     self.restricted = AurasSecret()
-    if not self.restricted then entries = self:Compute() end
+    if self.restricted then
+        entries = BW.WeaponBarEntries()   -- the buffs are unknown; the weapons never are
+    else
+        entries = self:Compute()
+    end
     self.entries = entries
     self:Apply(entries)
     self:ApplyBlessRow()
+    self:ArmWeaponStrip()
     self:UpdateWeaponReadout()
     self:UpdateTracking()
 end
@@ -3433,6 +3617,7 @@ f:SetScript("OnEvent", function(_, event, unit, info)
         if not InCombatLockdown() then BW:UpdateTracking() end
     elseif event == "PLAYER_REGEN_DISABLED" then
         BW:SetStale(true)
+        BW:ArmWeaponStrip()   -- a last look, if the game still allows it; it does nothing once locked
         BW:UpdateWeaponReadout()
         BW:UpdateTracking()   -- hides it: Refresh does not run in combat, so nothing else would
     elseif event == "BAG_UPDATE_DELAYED" or event == "UNIT_INVENTORY_CHANGED" then

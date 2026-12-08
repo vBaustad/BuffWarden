@@ -477,8 +477,9 @@ function BW:BuildOptions()
     L.Check("Watch the buff on my weapons",
         "Sharpening stones, weightstones, oils, shaman imbues and a mage's imbue scrolls. Nothing is "
         .. "shown unless you have a "
-        .. "usable stone or oil in your bags (or the imbue spell), and never for a fishing pole. This is "
-        .. "the one buff BuffWarden can still read during combat, so it also shows there.",
+        .. "usable stone or oil in your bags (or the imbue spell), and never for a fishing pole. It also "
+        .. "works in combat and in battlegrounds: if it has less than ten minutes left when a fight "
+        .. "starts, you can click it during the fight to apply it again.",
         function() return db.weaponBuffs end,
         function(v) db.weaponBuffs = v; BW:Refresh() end)
     if myClass == "SHAMAN" then
