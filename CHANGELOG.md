@@ -1,6 +1,6 @@
 # BuffWarden
 
-## Unreleased
+## 1.6.0
 
 - **Stones, oils and poisons can be applied in combat.** If a weapon buff has less than ten minutes left when a fight starts, its icon stays on screen during the fight and a click applies it again. It is dim while there is time left and lights up when it is running out. For a rogue, each hand gets the poison it already has. One with more time left still shows if it runs out in a long fight, but can only be applied after the fight.
 - **Weapon buffs no longer vanish in battlegrounds.** Your stones, oils and poisons stay on the bar there, ready to click, even while other buffs can't be read.
